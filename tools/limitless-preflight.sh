@@ -1429,6 +1429,54 @@ else
   skip "anti-pattern-candidates.py not present — skipping rec #5 trigger"
 fi
 echo ""
+
+# ── [meta] OF Mobile's FireHazmat copy current? (added 2026-12-06, hazmat step B) ──
+# OF Mobile's Hazmat tab and its Size-Up run a COPY of FireHazmat (src/hazmat/, made by
+# scripts/sync-firehazmat.mjs, stamped in src/hazmat/FIREHAZMAT.json with the FireHazmat commit
+# it was made from). The June copy was made by hand and sat at data 2024.77 for months while
+# FireHazmat shipped 2024.86, and nothing said so. This compares the stamp on OF Mobile's main
+# (as last fetched) with FireHazmat's main: a copied file, a data file or the data version
+# changed since the stamp's commit → warn. Read-only: it never fetches and never writes either
+# repository (FireHazmat is another session's lane).
+echo "[meta] OF Mobile's FireHazmat copy current?"
+OFM_DIR="$HOME/OpenFirehouseMobile"; FH_DIR="$HOME/FireHazmat"
+if [ ! -d "$OFM_DIR/.git" ] || [ ! -d "$FH_DIR/.git" ]; then
+  skip "OF Mobile or FireHazmat checkout not here — skipping the copy check"
+else
+  OFM_STAMP=$(git -C "$OFM_DIR" show origin/main:src/hazmat/FIREHAZMAT.json 2>/dev/null)
+  FH_MAIN=$(git -C "$FH_DIR" rev-parse --verify -q origin/main 2>/dev/null || git -C "$FH_DIR" rev-parse --verify -q main 2>/dev/null)
+  if [ -z "$OFM_STAMP" ]; then
+    skip "OF Mobile's main has no src/hazmat/FIREHAZMAT.json (hazmat step B not on main) — nothing to compare"
+  elif [ -z "$FH_MAIN" ]; then
+    skip "FireHazmat's main not found locally — skipping the copy check"
+  else
+    FHC_OUT=$(printf '%s' "$OFM_STAMP" | python3 -c '
+import json, re, subprocess, sys
+fh, head = sys.argv[1], sys.argv[2]
+s = json.load(sys.stdin)
+git = lambda *a: subprocess.run(["git", "-C", fh, *a], capture_output=True, text=True)
+if git("cat-file", "-e", s["commit"] + "^{commit}").returncode:
+    print("SKIP the stamp names FireHazmat " + s["commit"][:7] + ", which the local FireHazmat repo does not have"); sys.exit()
+paths = ["src/" + f for f in s["files"]] + list(s["data"])
+moved = [p for p in git("diff", "--name-only", s["commit"], head, "--", *paths).stdout.split("\n") if p]
+ver = re.search(r"const\s+DATA_VERSION\s*=\s*.([^\x27\"]+)", git("show", head + ":src/db/index.ts").stdout)
+ver = ver.group(1) if ver else "?"
+if moved or ver != s["dataVersion"]:
+    print("MOVED FireHazmat main " + head[:7] + " has moved past OF Mobile copy " + s["commit"][:7] + " (data " + s["dataVersion"] +
+          (", FireHazmat now " + ver if ver != s["dataVersion"] else "") + "): " + str(len(moved)) + " copied file(s) changed" +
+          (" — " + ", ".join(moved[:4]) + (" …" if len(moved) > 4 else "") if moved else ""))
+else:
+    print("OK OF Mobile hazmat copy is FireHazmat " + s["commit"][:7] + " (data " + s["dataVersion"] + "); FireHazmat main " + head[:7] + " changed none of its files")
+' "$FH_DIR" "$FH_MAIN" 2>&1)
+    case "$FHC_OUT" in
+      OK\ *)    ok "${FHC_OUT#OK }" ;;
+      MOVED\ *) warn "${FHC_OUT#MOVED }" "in an OF Mobile worktree off main: node scripts/sync-firehazmat.mjs, read what changed, bring the Size-Up tests along, show Matt (OF Mobile CLAUDE.md, the RULED 2026-12-05 block)" ;;
+      SKIP\ *)  skip "${FHC_OUT#SKIP }" ;;
+      *)        skip "FireHazmat copy check errored — ${FHC_OUT:0:160}" ;;
+    esac
+  fi
+fi
+echo ""
 fi   # owner_run: nightly, trust anchors, lesson review
 
 # ── [4/7] Pinecone ──────────────────────────────────────
