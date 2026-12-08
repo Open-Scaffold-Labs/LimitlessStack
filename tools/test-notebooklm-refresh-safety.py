@@ -153,4 +153,50 @@ class Safety(unittest.TestCase):
  def test_ready_positive_control(self):
   with patch.object(rf,'run_nb',return_value=subprocess.CompletedProcess([],0,'{"status":"ready"}','')):rf._require_ready('good')
 
+
+class LogMarkerChecks(unittest.TestCase):
+    def verify(self, source, indexed):
+        def read_source(args):
+            if args[:2] == ["source", "wait"]:
+                return subprocess.CompletedProcess(args, 0, '{"status":"ready"}', '')
+            self.assertEqual(args[:2], ["source", "fulltext"])
+            Path(args[args.index("-o") + 1]).write_text(indexed)
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(rf, "run_nb", read_source):
+            path = Path(directory) / "log-recent.md"
+            path.write_text(source)
+            return verify_actual("candidate", path, wait_retries=1)
+
+    def test_log_checks_the_closing_words_and_both_link_destinations(self):
+        body = "## [2026-12-08] Release review\n" + "Earlier verified records. " * 80
+        url = "https://example.org/" + "Long_path-1/" * 15 + "item_(A)?k=x_y&v=2"
+        other = "https://example.org/mobile/55"
+        source = body + f"See [station #199]({url}) and [OF Mobile #55]({other})."
+        indexed = body + f"See \nstation #199\n{url}\n and \nOF Mobile #55\n{other}\n."
+        self.assertTrue(self.verify(source, indexed))
+        self.assertTrue(self.verify(source, source))
+        for original, changed in (("See ", "Read "), ("station #199", "station #198"),
+                                  ("OF Mobile #55", "OF Mobile #56"), ("Long_path", "Longpath"),
+                                  ("x_y", "xy"), ("item_(A)", "item_(B)"), (other, other + "0"),
+                                  (url, ""), (" and ", " or ")):
+            with self.subTest(changed=changed):
+                self.assertFalse(self.verify(source, indexed.replace(original, changed)))
+
+    def test_short_log_accepts_the_expanded_link_and_refuses_a_partial_copy(self):
+        source = "Review [unit_4](https://example.org/Rig_4)."
+        indexed = "Review \nunit_4\nhttps://example.org/Rig_4\n."
+        self.assertTrue(self.verify(source, indexed))
+        self.assertFalse(self.verify(source, indexed.replace("unit_4", "unit4")))
+        self.assertFalse(self.verify(source, indexed.replace("Review ", "")))
+
+    def test_heading_emphasis_and_punctuation_keep_the_words_and_punctuation(self):
+        heading = "## [2026-12-02] **Verified**: *release*, reviewed"
+        body = "\n" + "Body text for the position samples. " * 80 + "\nResult recorded."
+        indexed = heading.replace("**Verified**:", "Verified :").replace("*release*,", "release ,") + body
+        self.assertTrue(self.verify(heading + body, indexed))
+        for edit in (("release", "releases"), ("Verified :", "Verified ;")):
+            with self.subTest(edit=edit):
+                self.assertFalse(self.verify(heading + body, indexed.replace(*edit)))
+
 if __name__=='__main__':unittest.main(verbosity=2)

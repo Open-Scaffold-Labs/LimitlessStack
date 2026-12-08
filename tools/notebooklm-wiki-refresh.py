@@ -592,6 +592,51 @@ def _strip_for_compare(s: str) -> str:
     return s
 
 
+# NotebookLM expands a Markdown web link to its label, a newline and its URL.
+# Use one token per exact pair so long URLs cannot displace the surrounding
+# words from a log's fixed-width beginning and ending checks.
+_WEB_LINK = re.compile(r"\[([^\]\n]+)\]\((https?://(?:[^()\s]|\([^()\s]*\))+)\)")
+_LINK_TOKEN = re.compile(r"\x02\d+\x03")
+
+
+def _log_text(text):
+    return re.sub(r"\s+([,.:;!?])", r"\1", _strip_for_compare(text))
+
+
+def _log_markers(source):
+    links = {}
+
+    def tag(match):
+        pair = match.groups()
+        return links.setdefault(pair, f"\x02{len(links)}\x03")
+
+    tagged = _WEB_LINK.sub(tag, source)
+    prose = _log_text(_prose_lines(tagged))
+    text = prose if len(prose) >= 150 else _log_text(tagged)
+    start, end = min(80, len(text)), max(0, len(text) - 120)
+    for token in _LINK_TOKEN.finditer(text):
+        if token.start() < start < token.end():
+            start = token.end()
+        if token.start() < end < token.end():
+            end = token.start()
+    headings = [_log_text(line) for line in tagged.splitlines() if re.match(r"^## \[\d{4}-", line)]
+    markers = [marker for marker in (text[:start], text[end:], *headings[-4:]) if marker]
+    needed = {token for marker in markers for token in _LINK_TOKEN.findall(marker)}
+    return markers, {pair: token for pair, token in links.items() if token in needed}
+
+
+def _indexed_log_text(indexed, links):
+    if links:
+        # Some sources retain Markdown. An unrecognized pair must never become
+        # the expected token, even if its visible label is identical.
+        indexed = _WEB_LINK.sub(lambda m: links.get(m.groups(), m.group()), indexed)
+        for (label, url), token in links.items():
+            words = r"\s+".join(re.escape(word) for word in label.split())
+            expanded = words + r"\s+" + re.escape(url) + r"(?=$|\s|[.,:;!?)](?=\s|$))"
+            indexed = re.sub(expanded, token, indexed)
+    return _log_text(indexed)
+
+
 def _extract_content(remote_text: str) -> str:
     """Remove CLI preamble lines from a fulltext dump (safety net if the
     caller forgot to use -o; `-o` writes pure content). Strips lines that
@@ -701,12 +746,11 @@ def cmd_verify_content(source_id: str, path: Path, wait_retries: int = 5) -> boo
     prose_norm = _strip_for_compare(_prose_lines(local_text))
     # Prefer prose markers; fall back to whole-file only when prose is too thin.
     local_norm = prose_norm if len(prose_norm) >= 150 else _strip_for_compare(local_text)
-    required = []
+    required, links = [], {}
     if re.fullmatch(r"log-(?:recent|older-\d{3})\.md", path.name):
-        required = [local_norm[:80], local_norm[-120:]]
-        required += [_strip_for_compare(line) for line in local_text.splitlines() if re.match(r"^## \[\d{4}-", line)][-4:]
-        required = [m for m in required if m]
+        required, links = _log_markers(local_text)
     L = len(local_norm)
+    short_log = bool(required) and L < 150
     if L < 150:
         # Too-short files: fall back to single full-content check
         if local_norm:
@@ -781,8 +825,14 @@ def cmd_verify_content(source_id: str, path: Path, wait_retries: int = 5) -> boo
                     continue
             remote_text = _extract_content(tp.read_text())
             remote_norm = _strip_for_compare(remote_text)
-            if remote_norm and _check_short(remote_norm) and all(m in remote_norm for m in required):
-                return True
+            # A short log is covered in full by its overlapping boundary markers.
+            # Its label-only prose cannot also match an expanded web link.
+            if remote_norm and (short_log or _check_short(remote_norm)):
+                if not required:
+                    return True
+                indexed = _indexed_log_text(remote_text, links)
+                if all(marker in indexed for marker in required):
+                    return True
         finally:
             # Remove the whole temp DIR (not just the file) — and anything the
             # CLI may have auto-renamed into it, e.g. "fulltext (2).txt".
