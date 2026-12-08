@@ -603,7 +603,7 @@ def _log_text(text):
     return re.sub(r"\s+([,.:;!?])", r"\1", _strip_for_compare(text))
 
 
-def _log_markers(source):
+def _log_markers(source, *, short_log=False):
     links = {}
 
     def tag(match):
@@ -620,7 +620,8 @@ def _log_markers(source):
         if token.start() < end < token.end():
             end = token.start()
     headings = [_log_text(line) for line in tagged.splitlines() if re.match(r"^## \[\d{4}-", line)]
-    markers = [marker for marker in (text[:start], text[end:], *headings[-4:]) if marker]
+    boundaries = [text] if short_log else [text[:start], text[end:]]
+    markers = [marker for marker in (*boundaries, *headings[-4:]) if marker]
     needed = {token for marker in markers for token in _LINK_TOKEN.findall(marker)}
     return markers, {pair: token for pair, token in links.items() if token in needed}
 
@@ -630,7 +631,9 @@ def _indexed_log_text(indexed, links):
         # Some sources retain Markdown. An unrecognized pair must never become
         # the expected token, even if its visible label is identical.
         indexed = _WEB_LINK.sub(lambda m: links.get(m.groups(), m.group()), indexed)
-        for (label, url), token in links.items():
+        # Match "next unit" before "unit" if both point to the same URL.
+        for label, url in sorted(links, key=lambda pair: len(pair[0]), reverse=True):
+            token = links[label, url]
             words = r"\s+".join(re.escape(word) for word in label.split())
             expanded = words + r"\s+" + re.escape(url) + r"(?=$|\s|[.,:;!?)](?=\s|$))"
             indexed = re.sub(expanded, token, indexed)
@@ -746,10 +749,10 @@ def cmd_verify_content(source_id: str, path: Path, wait_retries: int = 5) -> boo
     prose_norm = _strip_for_compare(_prose_lines(local_text))
     # Prefer prose markers; fall back to whole-file only when prose is too thin.
     local_norm = prose_norm if len(prose_norm) >= 150 else _strip_for_compare(local_text)
+    L = len(local_norm)
     required, links = [], {}
     if re.fullmatch(r"log-(?:recent|older-\d{3})\.md", path.name):
-        required, links = _log_markers(local_text)
-    L = len(local_norm)
+        required, links = _log_markers(local_text, short_log=L < 150)
     short_log = bool(required) and L < 150
     if L < 150:
         # Too-short files: fall back to single full-content check
@@ -825,7 +828,7 @@ def cmd_verify_content(source_id: str, path: Path, wait_retries: int = 5) -> boo
                     continue
             remote_text = _extract_content(tp.read_text())
             remote_norm = _strip_for_compare(remote_text)
-            # A short log is covered in full by its overlapping boundary markers.
+            # A short log is checked in full using its link-aware marker.
             # Its label-only prose cannot also match an expanded web link.
             if remote_norm and (short_log or _check_short(remote_norm)):
                 if not required:

@@ -183,6 +183,14 @@ class LogMarkerChecks(unittest.TestCase):
             with self.subTest(changed=changed):
                 self.assertFalse(self.verify(source, indexed.replace(original, changed)))
 
+    def test_distinct_labels_with_a_common_suffix_and_the_same_url(self):
+        url = "https://example.org/status"
+        source = f"See [unit]({url}) and [next unit]({url})."
+        indexed = f"See \nunit\n{url}\n and \nnext unit\n{url}\n."
+        self.assertTrue(self.verify(source, indexed))
+        self.assertFalse(self.verify(source, indexed.replace("next unit", "last unit")))
+        self.assertFalse(self.verify(source, indexed.replace("next unit", "unit")))
+
     def test_short_log_accepts_the_expanded_link_and_refuses_a_partial_copy(self):
         source = "Review [unit_4](https://example.org/Rig_4)."
         indexed = "Review \nunit_4\nhttps://example.org/Rig_4\n."
