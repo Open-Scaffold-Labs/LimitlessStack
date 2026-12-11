@@ -484,6 +484,16 @@ def check_canonical_facts():
 # Matt's quotes before Matt ruled "Link it to CLAUDE.md". Each name must be a link to the
 # canonical file in every checkout, the canonical's own checkout included (its other names).
 # Default: the canonical's own file name only, as before.
+# The split (added 2026-12-10, Matt's go: "im sure we are wasting a lot of tokens and are degrading
+# perfomance"): the rules became a CORE every session loads (the canonical file, kept under what Codex
+# reads: 32 KiB) plus TOPIC FILES in one real folder beside it, read on demand through the core's index.
+# Optional keys, absent -> the one-file behaviour above, unchanged:
+#   "topic_dir": "~/repo/rules"            the one REAL folder of topic files (*.md, discovered, never listed)
+#   "topic_max_bytes": {"cad.md": 22_000}  each topic file's own limit; a file with none is a finding
+#   "dir_links": ["rules"]                 names every other checkout must hold as a LINK to topic_dir
+#   "index_heading": "## 🔴 BEFORE ANY WORK" the core's index section: every topic file named, every name real
+# Across the whole set: every manifest line is found in some file, and no rule line sits in two files.
+# `--print-index` prints each core's index, so Roll Call shows it at session start.
 def _manifest_value(name):
     path = os.path.join(VAULT, ".limitless-project.py")
     if not os.path.isfile(path):
@@ -501,10 +511,12 @@ def _norm_rule(s):
     return re.sub(r"\s+", " ", s).strip()
 
 
-def _check_rulings_manifest(canon, man):
-    text = _read(canon) or ""
+def _check_rulings_manifest(canon, man, files=None):
+    """canon names the set in messages; files is the whole set (the core and its topic files)."""
+    texts = [_read(f) or "" for f in (files or [canon])]
+    text = "\n".join(texts)
     lines = set(text.split("\n"))
-    flat = _norm_rule(text)
+    flats = [_norm_rule(t) for t in texts]
     missing = []
     with open(man, encoding="utf-8") as fh:
         for raw in fh:
@@ -515,7 +527,8 @@ def _check_rulings_manifest(canon, man):
             if kind == "H":
                 ok = val in lines
             elif kind == "Q":
-                ok = _norm_rule(val) in flat
+                nv = _norm_rule(val)
+                ok = any(nv in f for f in flats)  # a quote never spans two files
             else:
                 add(f"{man}: unreadable line {raw[:60]!r}", "each line is 'H<TAB>heading' or 'Q<TAB>quote'")
                 continue
@@ -554,6 +567,109 @@ def _check_rulings_manifest(canon, man):
         add(f"{canon} lost {len(missing) - 10} more listed rulings", f"diff it against the history file next to {man}")
 
 
+def _index_section(text, heading):
+    """The core's index: from the line starting with `heading` to the next `## ` heading or the end."""
+    lines = text.split("\n")
+    for i, l in enumerate(lines):
+        if l.startswith(heading):
+            out = [l]
+            for m in lines[i + 1:]:
+                if m.startswith("## "):
+                    break
+                out.append(m)
+            return "\n".join(out).rstrip()
+    return None
+
+
+def _body_lines(path):
+    """A rules file's lines from its first `##`/`###` section on — the top note is shared wording, not a rule."""
+    lines = (_read(path) or "").split("\n")
+    for i, l in enumerate(lines):
+        if i and (l.startswith("## ") or l.startswith("### ")):
+            return lines[i:]
+    return []
+
+
+def _check_topic_files(e, canon):
+    """The topic folder, each file's limit, the index, and no rule line in two files. Returns the topic paths."""
+    tdir = os.path.expanduser(e.get("topic_dir") or "")
+    if not tdir:
+        return []
+    if os.path.islink(tdir):
+        add(f"{tdir} is a link — the topic files must live in the one REAL folder",
+            "replace it with the real folder and point the checkouts at it")
+        return []
+    if not os.path.isdir(tdir):
+        add(f"{tdir} is missing — the index in {canon} sends sessions there for the rules their work needs",
+            "restore it from the newest ~/OSL-Reference/openfirehouse-rules-history/rules.bak-* folder")
+        return []
+    topics = sorted(glob.glob(os.path.join(tdir, "*.md")))
+    budgets = e.get("topic_max_bytes") or {}
+    for t in topics:
+        name = os.path.basename(t)
+        if os.path.islink(t):
+            add(f"{t} is a link — every topic file must be a real file", "replace it with the real file")
+            continue
+        size = os.path.getsize(t)
+        lim = budgets.get(name)
+        if size == 0:
+            add(f"{t} is empty", "restore it from the newest rules.bak-* folder")
+        elif lim is None:
+            add(f"{t} has no byte limit", f"add '{name}': <bytes> to topic_max_bytes in .limitless-project.py")
+        elif size > lim:
+            add(f"{t} is {size:,} bytes, over its {lim:,}-byte limit",
+                "move stories and old corrections to the history file; keep each ruling short; "
+                "a new limit is Matt's call")
+    for name in sorted(budgets):
+        if not os.path.isfile(os.path.join(tdir, name)):
+            add(f"{tdir}/{name} has a limit in .limitless-project.py but no file",
+                "restore the file, or drop its limit if Matt retired it")
+    heading = e.get("index_heading")
+    if heading:
+        sect = _index_section(_read(canon) or "", heading)
+        if sect is None:
+            add(f"{canon} has lost its index (the section starting {heading!r}) — no session is told which "
+                "topic files to read", "restore it from the newest CLAUDE.md.bak-* in the rules-history folder")
+        else:
+            pre = re.escape(os.path.basename(tdir.rstrip("/")))
+            named = set(re.findall(r"`" + pre + r"/([A-Za-z0-9._-]+\.md)`", sect))
+            have = {os.path.basename(t) for t in topics}
+            for n in sorted(have - named):
+                add(f"{tdir}/{n} is not named in {canon}'s index — no session is told to read it",
+                    "add it to the index line of each kind of work that needs it")
+            for n in sorted(named - have):
+                add(f"{canon}'s index names {os.path.basename(tdir)}/{n}, which does not exist",
+                    "fix the index line, or restore the file")
+    # One copy of each rule: a line of 40+ characters in two files of the set is a copied rule.
+    seen = {}
+    for f in [canon] + topics:
+        for l in set(_body_lines(f)):
+            s = l.strip()
+            if len(s) >= 40:
+                seen.setdefault(s, []).append(os.path.basename(f))
+    dups = [(s, fs) for s, fs in seen.items() if len(fs) > 1]
+    for s, fs in dups[:5]:
+        add(f"a rule line is in {len(fs)} files ({', '.join(fs)}): {s[:90]}",
+            "one copy of each rule: keep it in the file it belongs to, delete the other copy")
+    if len(dups) > 5:
+        add(f"{len(dups) - 5} more rule lines sit in two files", "diff the files against each other")
+    return topics
+
+
+def print_index():
+    """Print each shared rules file's index (Roll Call shows it at session start)."""
+    for e in _manifest_value("SHARED_RULES_FILES") or []:
+        canon = os.path.expanduser(e["canonical"])
+        heading = e.get("index_heading")
+        if not heading or not os.path.isfile(canon):
+            continue
+        sect = _index_section(_read(canon) or "", heading)
+        if sect:
+            print(f"{canon}")
+            print(sect)
+    return 0
+
+
 def check_shared_rules():
     import subprocess
     entries = _manifest_value("SHARED_RULES_FILES") or []
@@ -580,11 +696,13 @@ def check_shared_rules():
         if limit and size > limit:
             add(f"{canon} is {size:,} bytes, over its {limit:,}-byte limit (it loads in full into every session)",
                 "move stories and old corrections to the history file named at the top of it; keep each ruling short")
-        # Rulings manifest: every listed heading (H) and quote of Matt's (Q) must still be in the file.
+        # The topic files (2026-12-10): folder, limits, index, no rule in two files.
+        topics = _check_topic_files(e, canon)
+        # Rulings manifest: every listed heading (H) and quote of Matt's (Q) must still be in the set.
         man = os.path.expanduser(e.get("manifest") or "")
         if man:
             if os.path.isfile(man):
-                _check_rulings_manifest(canon, man)
+                _check_rulings_manifest(canon, man, [canon] + topics)
             else:
                 note_skip(f"rulings manifest {man} is not on this machine")
         try:
@@ -615,9 +733,24 @@ def check_shared_rules():
                 elif os.path.realpath(f) != real_canon:
                     add(f"{f} links to {os.path.realpath(f)}, not to {canon}",
                         f"ln -sf {canon} {f}")
+            tdir = os.path.expanduser(e.get("topic_dir") or "")
+            for name in (e.get("dir_links") or []) if tdir else []:
+                f = os.path.join(t, name)
+                if at_home and os.path.realpath(f) == os.path.realpath(tdir):
+                    continue  # the real topic folder itself
+                if not os.path.lexists(f):
+                    add(f"{t} has no {name} — a session there cannot open the topic files the index names",
+                        f"ln -s {tdir} {f}")
+                elif not os.path.islink(f):
+                    add(f"{f} is its own copy, not a link to {tdir} — copies drift apart",
+                        f"fold any lines only it has into {tdir}, then replace it with: ln -s {tdir} {f}")
+                elif os.path.realpath(f) != os.path.realpath(tdir):
+                    add(f"{f} links to {os.path.realpath(f)}, not to {tdir}", f"ln -sfn {tdir} {f}")
 
 
 def main():
+    if "--print-index" in sys.argv[1:]:
+        return print_index()
     # Per-repo allowlists: only paths that DEFINITELY live in that repo. Vault
     # owns tools/ + the installed skills; the Hub owns its app source and its
     # own docs/ (but docs/migrations/* is an OF-repo path — excluded via

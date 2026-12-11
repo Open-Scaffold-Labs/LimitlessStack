@@ -2480,6 +2480,16 @@ echo ""
 echo "  • CLAUDE.md      → Read at session start; it's the trust anchor for all the above."
 echo "                      Edit via the Edit tool on the sandbox path, commit + push at end."
 echo ""
+# A split rules file (OpenFirehouse, 2026-12-10): the core loads itself, the topic files do not.
+# Print the core's index here so every session sees which files its work needs (the risk the
+# split carries is a session skipping one). Source of truth: the index inside the core itself.
+RULES_INDEX=$(python3.11 "$VAULT/tools/trust-anchor-check.py" --print-index 2>/dev/null)
+if [ -n "$RULES_INDEX" ]; then
+echo "  • Rules index    → the core CLAUDE.md loads itself; the topic files do NOT. Read in full every"
+echo "                      file named on a line that touches your work, before planning:"
+printf '%s\n' "$RULES_INDEX" | sed 's/^/                      /'
+echo ""
+fi
 echo "  • End-of-session → (1) git commit + push vault · (2) pinecone-sync.py --changed-only (if enabled + not capped)"
 echo "                      (3) notebooklm-wiki-refresh.py if wiki changed"
 echo "                      (4) refresh the reminder notebook if its curated files changed"
