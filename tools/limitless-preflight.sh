@@ -606,10 +606,34 @@ if [ -d "$VAULT/.git" ]; then
     warn "$UNCOMMITTED uncommitted files in vault" "git -C \"$VAULT\" status --short · ask the vault owner before committing"
   fi
 
-  # Unpushed commits
-  UNPUSHED=$(git -C "$VAULT" log origin/main..HEAD --oneline 2>/dev/null | wc -l | tr -d ' ')
-  if [ "$UNPUSHED" -gt 0 ]; then
+  # Ahead of and behind GitHub. ADDED 2026-12-11 (Matt's greenlight). On 12-10, sessions saved
+  # notes here without pushing and published from their own copies of the wiki. The folder
+  # froze 44 commits behind GitHub, and the NotebookLM refresh, which reads this folder, made
+  # duplicates. The old check only counted "ahead" (and told a split folder to push, which
+  # fails). ls-remote is read-only: Roll Call still never fetches.
+  _vf_head=$(git -C "$VAULT" rev-parse HEAD 2>/dev/null)
+  _vf_gh=$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=5" git -C "$VAULT" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=5 ls-remote origin refs/heads/main 2>/dev/null | cut -f1)
+  [ -z "$_vf_gh" ] && _vf_gh=$(git -C "$VAULT" rev-parse origin/main 2>/dev/null)  # offline: last fetch
+  UNPUSHED=0; BEHIND=0; _vf_behind_what=""
+  if [ -n "$_vf_gh" ] && [ -n "$_vf_head" ] && [ "$_vf_gh" != "$_vf_head" ]; then
+    if git -C "$VAULT" cat-file -e "${_vf_gh}^{commit}" 2>/dev/null; then
+      UNPUSHED=$(git -C "$VAULT" rev-list --count "$_vf_gh..HEAD" 2>/dev/null || echo 0)
+      BEHIND=$(git -C "$VAULT" rev-list --count "HEAD..$_vf_gh" 2>/dev/null || echo 0)
+      _vf_behind_what="$BEHIND commit(s)"
+    else
+      # GitHub has commits this folder has never fetched, so it cannot be counted yet.
+      UNPUSHED=$(git -C "$VAULT" log origin/main..HEAD --oneline 2>/dev/null | wc -l | tr -d ' ')
+      BEHIND=1; _vf_behind_what="commits not yet fetched"
+    fi
+  fi
+  if [ "$UNPUSHED" -gt 0 ] && [ "$BEHIND" -gt 0 ]; then
+    warn "vault folder has split from GitHub: $UNPUSHED commit(s) only here, $_vf_behind_what only on GitHub" "a session saved here without pushing · do not commit over it, publish from another copy or refresh NotebookLM from this folder · tell the vault owner (CLAUDE.md § Keep the vault folder in step with GitHub)"
+  elif [ "$UNPUSHED" -gt 0 ]; then
     warn "$UNPUSHED commits ahead of origin/main" "git -C \"$VAULT\" push origin main"
+  elif [ "$BEHIND" -gt 0 ] && [ "$UNCOMMITTED" -eq 0 ]; then
+    warn "vault folder is behind GitHub by $_vf_behind_what" "git -C \"$VAULT\" pull --ff-only origin main · before any NotebookLM refresh"
+  elif [ "$BEHIND" -gt 0 ]; then
+    warn "vault folder is behind GitHub by $_vf_behind_what and holds uncommitted edits" "the edits block the update: their author commits and pushes them · if they are not yours, tell the vault owner · no NotebookLM refresh from this folder until it is current"
   fi
 else
   warn "vault is not a git repo" "check vault location; end-of-session commit/push won't work"
