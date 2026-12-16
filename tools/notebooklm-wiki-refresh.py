@@ -592,6 +592,25 @@ def _strip_for_compare(s: str) -> str:
     return s
 
 
+def _tight_punct(s: str) -> str:
+    """Drop the space the index leaves beside punctuation, for the five position markers.
+
+    Where emphasis stood against punctuation, the index keeps a space the file does not
+    have: "**NERIS**: reports" is "NERIS : reports" there, '(*"ok' is '( "ok' and
+    'closed"*.' is 'closed" .' — the 12-02 log entry's open defect, here in prose markers.
+    Added 2026-12-16: the core rules file's replacement (candidate 45fdd468) failed at 2/5
+    with every new line present in its indexed text. Measured with `nlm source fulltext`
+    on all 38 plain-file sources of 9c8f (the openfirehouse wiki route, the rules files and
+    the history file, plus that candidate): 36 passed before, 38 after, no file lost a
+    marker; each file's markers against the next file's text reached at most 1/5, before
+    and after. Applied to both texts; the threshold and the marker positions are unchanged.
+    A wider rule (a space on either side of any punctuation) also passed 38 but raised the
+    cross-file worst to 2/5, so it was not taken.
+    """
+    s = re.sub(r"\s+([,.:;!?)\]])", r"\1", s)  # space before closing punctuation
+    return re.sub(r"([(\[])\s+", r"\1", s)    # space after an opening bracket
+
+
 # NotebookLM expands a Markdown web link to its label, a newline and its URL.
 # Use one token per exact pair so long URLs cannot displace the surrounding
 # words from a log's fixed-width beginning and ending checks.
@@ -773,17 +792,20 @@ def cmd_verify_content(source_id: str, path: Path, wait_retries: int = 5) -> boo
         # on a hunch, so it goes back. If sampling is genuinely too brittle, that
         # deserves its own evidence and its own change.
         positions = [0.20, 0.40, 0.60, 0.80, 0.95]
+        local_tight = _tight_punct(local_norm)  # 2026-12-16: see _tight_punct
+        Lt = len(local_tight)
         markers = []
         for pct in positions:
-            start = int(L * pct)
-            chunk = local_norm[start:start + 30]
+            start = int(Lt * pct)
+            chunk = local_tight[start:start + 30]
             if chunk:
                 markers.append(chunk)
         if not markers:
             return True
         THRESHOLD = max(3, (len(markers) * 3) // 5)
         def _check_short(remote_norm: str) -> bool:
-            hits = sum(1 for m in markers if m in remote_norm)
+            remote_tight = _tight_punct(remote_norm)
+            hits = sum(1 for m in markers if m in remote_tight)
             return hits >= THRESHOLD
 
     for attempt in range(wait_retries):
