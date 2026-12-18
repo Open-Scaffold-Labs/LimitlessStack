@@ -972,6 +972,14 @@ canonical_drift_warn() {
   fi
 }
 
+# The `version:` a SKILL.md declares in its YAML frontmatter, or nothing (added 2026-12-18).
+# Only the frontmatter is read: the first line must be `---`, and the block ends at the next one.
+skill_version() {
+  awk 'NR == 1 && $0 != "---" { exit }
+       NR > 1 && $0 == "---"  { exit }
+       NR > 1 && /^version:/  { sub(/^version:[ \t]*/, ""); gsub(/["\047 \t]/, ""); print; exit }' "$1" 2>/dev/null
+}
+
 echo "[meta] Limitless Stack canonical sync"
 # ($LIMITLESS_STACK_HOME is defaulted once, at the top of this file — one
 #  evaluator, no second default to drift out of step.)
@@ -1090,13 +1098,39 @@ if [ -d "$LIMITLESS_STACK_HOME/tools" ]; then
            "mkdir -p '$inst_dir' && cp -R '${canon_dir}'. '$inst_dir'/"
       continue
     fi
+    # TWO RELEASES OF ONE SKILL (added 2026-12-18). When the two SKILL.md files declare
+    # different `version:` values, the folders are different releases and per-file lines
+    # mislead. impeccable 4.13.11 (installed 12-12) against canonical 4.0.4 printed 159 of
+    # them: 102 said a file was "missing" with a fix that copied the WHOLE old folder over the
+    # new one (a downgrade into a broken mix), beside 40 saying "do NOT copy the other way".
+    # The new release had replaced those 102 Node scripts with one engine binary. One finding
+    # per skill instead, naming the newer release and mirroring it as a unit. A personal copy
+    # (members/<login>/skills/) is compared file by file as before.
+    canon_ver=$(skill_version "${canon_dir}SKILL.md")
+    inst_ver=$(skill_version "$inst_dir/SKILL.md")
+    if ! $skill_is_personal && [ -n "$canon_ver" ] && [ -n "$inst_ver" ] && [ "$canon_ver" != "$inst_ver" ]; then
+      skills_clean=false
+      n_canon_files=$(cd "$canon_dir" && find . -type f ! -name '.DS_Store' | wc -l | tr -d ' ')
+      skill_files_seen=$((skill_files_seen + n_canon_files))
+      if [ "$(printf '%s\n%s\n' "$canon_ver" "$inst_ver" | sort -V | tail -1)" = "$inst_ver" ]; then
+        warn "skill '$s' — installed v$inst_ver, canonical v$canon_ver: two releases, so the whole folder differs — PROMOTE the installed release to canonical as a unit" \
+             "rsync -a --delete --exclude .DS_Store '$inst_dir/' '${canon_dir}'   # canonical is git: files the new release dropped show as deletions there; review git status, then commit"
+      else
+        warn "skill '$s' — canonical v$canon_ver, installed v$inst_ver: two releases, so the whole folder differs — INSTALL the canonical release as a unit" \
+             "rsync -a --delete --exclude .DS_Store '${canon_dir}' '$inst_dir/'   # replaces the installed folder with canonical's release"
+      fi
+      continue
+    fi
     while IFS= read -r rel; do
       [ -n "$rel" ] || continue
       skill_files_seen=$((skill_files_seen + 1))
       if [ ! -f "$inst_dir/$rel" ]; then
         skills_clean=false
+        rel_dir=$(dirname "$rel")
+        # One file, not the folder: `cp -R canonical/. installed/` here used to overwrite every
+        # newer installed file with canonical's older copy (2026-12-18).
         warn "skill '$s' — '$rel' missing from ~/.claude/skills/$s/" \
-             "cp -R '${canon_dir}'. '$inst_dir'/"
+             "mkdir -p '$inst_dir/$rel_dir' && cp '${canon_dir}${rel}' '$inst_dir/$rel'"
       elif ! diff -q "${canon_dir}${rel}" "$inst_dir/$rel" >/dev/null 2>&1; then
         skills_clean=false
         if $skill_is_personal; then
@@ -1135,6 +1169,52 @@ if [ -d "$LIMITLESS_STACK_HOME/tools" ]; then
     fi
   fi
 
+  # ── Agents a skill ships (added 2026-12-18) ─────────────────────────────
+  # impeccable 4.13.11 (installed 12-12) put five helper agents in ~/.claude/agents/, a
+  # place the skills loop above never looks: the upgrade added an asset no check could see,
+  # this contract's recurring gap once more. Canonical keeps them in agents/ and install.sh
+  # copies them. Both directions: every canonical agent must be installed and identical,
+  # and an installed agent named after a canonical skill (<skill>-*.md) must be in
+  # canonical. Any other agent in ~/.claude/agents is personal and is not compared.
+  agents_clean=true
+  agents_seen=0
+  for canon_a in "$LIMITLESS_STACK_HOME/agents/"*.md; do
+    [ -f "$canon_a" ] || continue
+    aname=$(basename "$canon_a")
+    inst_a="$HOME/.claude/agents/$aname"
+    agents_seen=$((agents_seen + 1))
+    if [ ! -f "$inst_a" ]; then
+      agents_clean=false
+      warn "agent '$aname' missing from ~/.claude/agents/" \
+           "mkdir -p '$HOME/.claude/agents' && cp '$canon_a' '$inst_a'"
+    elif ! diff -q "$canon_a" "$inst_a" >/dev/null 2>&1; then
+      agents_clean=false
+      canonical_drift_warn "agent '$aname'" "$canon_a" "$inst_a"
+    fi
+  done
+  for inst_a in "$HOME/.claude/agents/"*.md; do
+    [ -f "$inst_a" ] || continue
+    aname=$(basename "$inst_a")
+    [ -f "$LIMITLESS_STACK_HOME/agents/$aname" ] && continue
+    for agent_skill_dir in "$LIMITLESS_STACK_HOME/skills/"*/; do
+      agent_skill=$(basename "$agent_skill_dir")
+      case "$aname" in
+        "$agent_skill"-*.md)
+          agents_clean=false
+          warn "agent '$aname' is in ~/.claude/agents/ (it belongs to skill '$agent_skill') but NOT in canonical agents/" \
+               "mkdir -p '$LIMITLESS_STACK_HOME/agents' && cp '$inst_a' '$LIMITLESS_STACK_HOME/agents/$aname'   # or delete it if it is dead"
+          break ;;
+      esac
+    done
+  done
+  # Coverage floor: a canonical agents/ folder that compared nothing is a broken check, not a clean one.
+  if [ -d "$LIMITLESS_STACK_HOME/agents" ] && [ "$agents_seen" -eq 0 ]; then
+    warn "agents sync compared NOTHING — $LIMITLESS_STACK_HOME/agents/ holds no *.md" \
+         "expected the agents a canonical skill ships (impeccable-*.md since 2026-12-18)"
+  elif $agents_clean && [ "$agents_seen" -gt 0 ]; then
+    ok "agents in sync with LimitlessStack canonical ($agents_seen agents)"
+  fi
+
   # ── The agent skill stores this loop CANNOT see (added 2026-08-20) ────
   # The loop above compares exactly two places: the LimitlessStack canonical and
   # ~/.claude/skills. On 2026-08-20 the notebooklm skill turned out to live in
@@ -1159,8 +1239,11 @@ if [ -d "$LIMITLESS_STACK_HOME/tools" ]; then
     NB_STALE=$(printf '%s' "$NB_STATUS" | sed -n 's/.*Skill version: *\([0-9.]*\).*/\1/p' \
                | grep -v "^${NB_CLI_V}$" | sort -u | paste -sd, -)
     if [ -n "$NB_CLI_V" ] && [ -n "$NB_STALE" ]; then
+      # Never a blind `notebooklm skill install`: it writes the vendor's file over ours and
+      # erases the skill's "OSL Mac agents" section (the skill says so itself, 2026-10-30).
+      # Corrected 2026-12-18; this line used to recommend exactly that.
       warn "notebooklm skill stale in a CLI-managed store (cli $NB_CLI_V, found $NB_STALE)" \
-           "notebooklm skill install   # updates every target the CLI manages"
+           "merge by hand: diff the CLI's packaged SKILL.md (\$(python3.11 -c 'import notebooklm,os;print(os.path.dirname(notebooklm.__file__))')/data/SKILL.md) against $LIMITLESS_STACK_HOME/skills/notebooklm/SKILL.md, take the vendor's changes, KEEP the 'OSL Mac agents' section, set the notebooklm-py marker to v$NB_CLI_V, then cp it to ~/.claude/skills/notebooklm/SKILL.md — never a blind 'notebooklm skill install' (it erases that section)"
     elif [ -n "$NB_CLI_V" ]; then
       ok "notebooklm skill current in all CLI-managed stores (v$NB_CLI_V)"
     fi
@@ -1656,7 +1739,7 @@ else
       NBLM_OLDER=$(printf '%s\n%s\n' "$NBLM_INSTALLED" "$NBLM_LATEST" | sort -V | head -1)
       if [ "$NBLM_OLDER" = "$NBLM_INSTALLED" ]; then
         NBLM_STALE=1
-        warn "notebooklm CLI $NBLM_INSTALLED is behind latest $NBLM_LATEST — a stale CLI reports auth failures that are really a version gap" "pip3.11 install --upgrade notebooklm-py && notebooklm skill install"
+        warn "notebooklm CLI $NBLM_INSTALLED is behind latest $NBLM_LATEST — a stale CLI reports auth failures that are really a version gap" "pip3.11 install --upgrade 'notebooklm-py[headless,browser]', then merge its packaged SKILL.md by hand as the notebooklm skill's 'OSL Mac agents' section says — never a blind 'notebooklm skill install' (it erases that section)"
       fi
     fi
   fi
@@ -1676,7 +1759,7 @@ else
     ok "auth OK (storage_state.json valid, token fetch works)"
   elif echo "$AUTH_OUT" | grep -q "fail"; then
     if [ "$NBLM_STALE" -eq 1 ]; then
-      bad "NotebookLM auth failing — CLI is stale ($NBLM_INSTALLED < $NBLM_LATEST), the LIKELY cause" "pip3.11 install --upgrade notebooklm-py && notebooklm skill install && notebooklm login — the version gap breaks Google's auth handshake; upgrade BEFORE re-logging in (2026-07-31)"
+      bad "NotebookLM auth failing — CLI is stale ($NBLM_INSTALLED < $NBLM_LATEST), the LIKELY cause" "pip3.11 install --upgrade 'notebooklm-py[headless,browser]', merge its packaged SKILL.md by hand (never a blind 'notebooklm skill install' — it erases the skill's 'OSL Mac agents' section), then recover through the runner as Skill(notebooklm) says — the version gap breaks Google's auth handshake; upgrade BEFORE re-logging in (2026-07-31)"
     else
       bad "NotebookLM auth failing" "invoke Skill(notebooklm), then notebooklm login — do NOT try in the sandbox"
     fi
