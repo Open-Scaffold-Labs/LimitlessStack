@@ -14,3 +14,7 @@ tools/.notebooklm-*-state.json
 tools/notebooklm-exports/
 tools/.notebooklm-pending/
 tools/.notebooklm-sync.lock
+
+# Finder writes .DS_Store into any folder it opens; two were committed by accident on 2026-06-10
+# (2aae15d) and every Finder visit then made the repo dirty (Roll Call 12-18). Untracked and ignored.
+.DS_Store
