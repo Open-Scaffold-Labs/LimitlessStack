@@ -207,6 +207,12 @@ SITUATIONS = [
      ["78", "38", "46", "70"]),
     ("work in a tree, database or numbering scheme another lane is also writing",
      ["79", "62", "14", "22", "7"]),
+    ("write the closing handoff for a lane you took from another lane's handoff",
+     ["80"]),
+    ("build or fix a checker for a kind of measurement the register already records",
+     ["81"]),
+    ("write a count or a measurement into a handoff, a log or a register row",
+     ["82"]),
 ]
 # ------------------------------------------------------------ /CURATED ------
 

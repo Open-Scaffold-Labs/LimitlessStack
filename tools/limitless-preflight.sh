@@ -567,6 +567,20 @@ fi
 echo "[1/7] Claude (reasoning engine)"
 begin_tool "claude" "Claude" "Reasoning"
 ok "present (you are running this script)"
+# The machine's free disk (added 2026-12-15). A full disk stopped Postgres mid-run on 12-14 and, on 12-15, stopped one
+# Desktop Commander instance outright (it could not write its own config file) in the middle of a release close. Checked
+# here, at the start, so a session frees space BEFORE an npm ci (~560 MB per worktree) or a test database — not halfway
+# through a release. Red under 2 GB, because a yellow here would sink among the task-file yellows.
+FREE_KB=$(df -Pk "$HOME" 2>/dev/null | awk 'NR==2 {print $4}')
+if [ -n "$FREE_KB" ]; then
+  if [ "$FREE_KB" -lt 2097152 ]; then
+    bad "disk: $((FREE_KB / 1024)) MB free — Postgres and Desktop Commander fail when it fills" "free space before any npm ci, build or test database; remove your own session's leftovers (worktree node_modules, dist, openfirehouse_test_* databases you made) without asking, and ask the person you work for before deleting anything else"
+  elif [ "$FREE_KB" -lt 10485760 ]; then
+    warn "disk: $((FREE_KB / 1048576)) GB free — an npm ci takes ~560 MB per worktree, a test database more" "free space before building or testing; your own session's leftovers first"
+  else
+    ok "disk: $((FREE_KB / 1048576)) GB free"
+  fi
+fi
 echo ""
 
 # ── [2/7] CLAUDE.md ─────────────────────────────────────
