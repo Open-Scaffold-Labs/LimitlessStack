@@ -3,7 +3,7 @@ name: notebooklm
 description: Install, authenticate, troubleshoot, and operate Gemini Notebook through the notebooklm-py CLI or typed async Python API. Use for notebook and source management, grounded chat and research, and artifact generation or download when the user mentions Gemini Notebook, notebooklm-py, the notebooklm CLI, or its Python API. Do not use for the generic Gemini API or unrelated content creation.
 ---
 
-<!-- notebooklm-py v0.8.6; OSL managed-agent integration 2026-10-30 -->
+<!-- notebooklm-py v0.8.7; OSL managed-agent integration 2026-10-30 -->
 # Gemini Notebook Automation
 
 Use the `notebooklm` CLI for agent workflows. Prefer `--json` and explicit IDs so every
@@ -59,7 +59,8 @@ Never print, commit, upload or put the durable token in a command argument. Do n
 working profile to repair another, replace the seed while agents are running, or import a
 browser's shared cookies. Coordinate any seed replacement and verify it before retiring old auth.
 
-Installed Mac CLI: `notebooklm-py[headless,browser]` 0.8.6 in the existing Python 3.11 environment.
+Installed Mac CLI: `notebooklm-py[headless,browser]` 0.8.7 in the existing Python 3.11 environment
+(2026-12-18: its packaged `SKILL.md` is byte-identical to 0.8.6's, so only these version mentions moved).
 When updating the vendor skill, compare its packaged `SKILL.md` to this canonical file and retain
 this section; mirror the reviewed file to `~/.claude/skills/notebooklm/SKILL.md` (`~/.agents` links
 there). A blind `notebooklm skill install` would erase the local routing instructions.
