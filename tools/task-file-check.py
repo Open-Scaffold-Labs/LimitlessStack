@@ -61,24 +61,57 @@ BOX_RE = re.compile(r'^\s*- \[[ xX]\] ')
 # set and still reported clean — the shape of anti-pattern #68.
 SEC_RE = re.compile(r'^#{2,3} (?!Active\b|Archive\b)(.*)$')
 DATE_RE = re.compile(r'(\d{4}-\d{2}(?:-\d{2})?)')
+_MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July",
+                "August", "September", "October", "November", "December"]
+MONTHS = {name: i for i, name in enumerate(_MONTH_NAMES, start=1)}
+MONTHS.update({name[:3]: i for i, name in enumerate(_MONTH_NAMES, start=1)})
+_MONTH_ALT = "|".join(sorted(MONTHS, key=len, reverse=True))
+# "December 14", "Dec 14", "December 14th", "December 14, 2026" — capitalised month, then a day.
+WORD_DATE_RE = re.compile(r'\b(' + _MONTH_ALT + r')\.? (\d{1,2})(?:st|nd|rd|th)?(?:,? (\d{4}))?\b')
+# "December 2026" — a partial date, aged from the first of the month like YYYY-MM.
+WORD_MONTH_RE = re.compile(r'\b(' + _MONTH_ALT + r')\.? (\d{4})\b')
 
 
-def sec_date(title):
+def sec_date(title, today=None):
     """The date a section is aged against, or None when it carries none.
 
     Accepts `YYYY-MM` as well as `YYYY-MM-DD`, widened 2026-09-12. The strict
     form silently skipped `## 2026-06 — OpenFirehouse (open)` — a section three
     months old holding 3 open items — because a PARTIAL date read as NO date.
     Found by refusing to accept 92% STALE coverage as good enough.
+
+    Also accepts a date written in WORDS, widened 2026-12-18. Since December the
+    task files head new sections "December 14 · Station offline check", and the
+    ISO-only pattern read every one as undated: 37 such headings across the two
+    live files, so their open items were reported as "cannot be aged" and never
+    as stale or current. A word date with no year takes the latest year that does
+    not put it in the future (a heading is never dated ahead of when it was written).
     """
     m = DATE_RE.search(title)
-    if not m:
-        return None
-    s = m.group(1)
-    try:
-        return datetime.date.fromisoformat(s if len(s) == 10 else s + "-01")
-    except ValueError:
-        return None
+    if m:
+        s = m.group(1)
+        try:
+            return datetime.date.fromisoformat(s if len(s) == 10 else s + "-01")
+        except ValueError:
+            return None
+    today = today or datetime.date.today()
+    m = WORD_DATE_RE.search(title)
+    if m:
+        month, day = MONTHS[m.group(1)], int(m.group(2))
+        try:
+            if m.group(3):
+                return datetime.date(int(m.group(3)), month, day)
+            d = datetime.date(today.year, month, day)
+            return d if d <= today else datetime.date(today.year - 1, month, day)
+        except ValueError:
+            return None
+    m = WORD_MONTH_RE.search(title)
+    if m:
+        try:
+            return datetime.date(int(m.group(2)), MONTHS[m.group(1)], 1)
+        except ValueError:
+            return None
+    return None
 
 
 def split_active(lines):
@@ -201,7 +234,7 @@ def check_file(rel, today):
     cur_date = None
     for l in act:
         if (sm := SEC_RE.match(l)):
-            cur_date = sec_date(sm.group(1))
+            cur_date = sec_date(sm.group(1), today)
         elif OPEN_RE.match(l):
             if cur_date is None:
                 unaged += 1
@@ -262,6 +295,9 @@ def prove():
     import tempfile
     today = datetime.date.today()
     old = (today - datetime.timedelta(days=120)).isoformat()
+    old_d = today - datetime.timedelta(days=120)
+    old_word = f"{old_d.strftime('%B')} {old_d.day}"      # e.g. "August 20", no year
+    today_word = f"{today.strftime('%B')} {today.day}"
     cases = {
         "AUDIT-DUE": f"---\ntype: tasks\n---\n\n## Active\n\n### {today} x\n\n- [ ] a thing to do here\n",
         "NARRATIVE": ("---\ntasks_audited: %s\n---\n\n## Active\n\n### %s x\n\n- [ ] one box\n\n"
@@ -342,6 +378,12 @@ def prove():
          f"## {old} — an old section holding work that is still genuinely owed\n\n"
          f"- [ ] real work nobody has looked at in months — NOT done\n",
          "AGE IS NOT EVIDENCE"),
+        # A date written in WORDS (added 2026-12-18): sections since December are headed
+        # "December 14 · …", which the ISO-only pattern read as undated (37 headings).
+        ("WORD-DATE",
+         f"## {old_word} · a section dated in words, as the task files now write them\n\n"
+         f"- [ ] an open item under a word-dated section\n",
+         "older than"),
     ):
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "t.md"
@@ -354,6 +396,21 @@ def prove():
         ok &= hit
         print(f"  {'✓' if hit else '✗'} {label:16s} STALE reports it "
               f"(wanted {want!r}, got {msgs.get('STALE', 'NO STALE FINDING')[:52]!r})")
+
+    # ...and a word date of TODAY must be aged (0 days, so no STALE at all), never fall
+    # through to "cannot be aged" — the half of the word-date fix the case above cannot see.
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / "t.md"
+        f.write_text(f"---\ntasks_audited: {today}\n---\n\n## Active\n\n"
+                     f"## {today_word} · a section dated today, in words\n\n"
+                     f"- [ ] a genuinely open item\n\n## Archive — shipped\n")
+        keep, VAULT = VAULT, Path(d)
+        msgs = {r: m for _, r, m in check_file("t.md", today)}
+        VAULT = keep
+    hit = "STALE" not in msgs
+    ok &= hit
+    print(f"  {'✓' if hit else '✗'} WORD-DATE-TODAY  a word date of today is aged, not unaged "
+          f"(got {msgs.get('STALE', 'no STALE finding')[:52]!r})")
 
     # negative control: a healthy file must produce NOTHING
     with tempfile.TemporaryDirectory() as d:
