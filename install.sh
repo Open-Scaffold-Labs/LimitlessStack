@@ -8,7 +8,7 @@
 # What it does:
 #   1. Installs all Python dependencies (pinecone, notebooklm-py, etc.)
 #   2. Installs Playwright for NotebookLM browser auth
-#   3. Installs skills (limitless-stack + notebooklm) to ~/.claude/skills/
+#   3. Installs skills (limitless-stack + notebooklm) to ~/.claude/skills/, and the agents a skill ships to ~/.claude/agents/
 #   4. Copies the vault template (wiki skeleton) if wiki/ doesn't exist
 #   5. Copies tool scripts (pinecone-sync, pinecone-search, session-bootstrap, etc.)
 #   6. Copies CLAUDE.md vault schema template
@@ -91,6 +91,18 @@ for skill_dir in "$SCRIPT_DIR/skills/"*/; do
   else
     echo "  ✓ $skill skill installed"
   fi
+done
+# Agents a skill ships (added 2026-12-18). impeccable 4.13 installs five helper agents into
+# ~/.claude/agents/ beside its skill folder: its references hand work to them and fall back to
+# reference/degraded/ when they are absent. The loop above cannot see ~/.claude/agents, so they
+# get their own copy step here and their own check in the preflight: the mechanism built to
+# propagate an asset has to see each new KIND of asset.
+AGENTS_DIR="$HOME/.claude/agents"
+for agent in "$SCRIPT_DIR/agents/"*.md; do
+  [ -f "$agent" ] || continue
+  mkdir -p "$AGENTS_DIR"
+  cp "$agent" "$AGENTS_DIR/"
+  echo "  ✓ agent $(basename "$agent" .md) installed"
 done
 echo "  (limitless-stack = 7-tool protocol; notebooklm = full NotebookLM API;"
 echo "   roll-call = session-start preflight;"
